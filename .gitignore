@@ -223,3 +223,4 @@ __marimo__/
 /outputs/
 /runs/
 *.parquet
+.venv312/
