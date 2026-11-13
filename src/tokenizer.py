@@ -33,7 +33,7 @@ class TeamTokenizer:
     def from_file(cls, path = DEFAULT_TOKENIZER_PATH):
         path = Path(path)
         if not path.exists():
-            raise FileExistsError(f"토크나이저 파일이 없습니다: {path}")
+            raise FileNotFoundError(f"Tokenizer file not found: {path}")
         return cls(Tokenizer.from_file(str(path)))
 
     def _token_id(self, token):
@@ -41,7 +41,7 @@ class TeamTokenizer:
         # 잘못 학습된 토크나이저를 토큰화 단계에서 일찍 발견하기 위함이다.
         token_id = self._tokenizer.token_to_id(token)
         if token_id is None:
-            raise ValueError(f"토크나이저에 특수 토큰{token}이 없습니다.")
+            raise ValueError(f"Special token {token} is missing from the tokenizer.")
         return token_id
 
     # 특수 토큰을 포함한 실제 어휘 수. 모델 설정의 vocab_size와 같아야 한다.
