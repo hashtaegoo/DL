@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from torch.utils.data import DataLoader, Dataset
 
 DATASET_NAME = "HuggingFaceFW/fineweb-edu"
 DATASET_CONFIG = "sample-10BT"
@@ -105,40 +106,42 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def _to_batch(windows, device):
-    tokens = torch.from_numpy(windows.astype(np.int64))
-    input_ids = tokens[:, :-1]
-    # 정답은 여기서 한 칸 이동한다. 학습·평가에서는 다시 이동하지 않음
-    targets = tokens[:, 1:]
-    if device is not None:
-        input_ids = input_ids.to(device)
-        targets = targets.to(device)
-    return input_ids, targets
+class TokenDataset(Dataset):
+    # 이어 붙인 토큰을 seq_len 길이로 겹치지 않게 나눈 조각 하나가 샘플 하나
+    def __init__(self, path, seq_len):
+        self.path = path
+        self.seq_len = seq_len
+        num_tokens = Path(path).stat().st_size // np.dtype(TOKEN_DTYPE).itemsize
+        self.num_samples = (num_tokens - 1) // seq_len
+        if self.num_samples == 0:
+            raise ValueError("token file is shorter than seq_len + 1.")
+        self.tokens = None
 
+    def __len__(self):
+        return self.num_samples
 
-def get_batch(tokens, batch_size, seq_len, generator=None, device=None):
-    # 학습용: 임의 위치에서 잘라 [batch, seq_len] 입력·정답 생성
-    if len(tokens) <= seq_len:
-        raise ValueError("token file is shorter than seq_len + 1.")
+    def __getitem__(self, index):
+        # 파일은 처음 읽을 때 연다. DataLoader worker마다 따로 열기 위함
+        if self.tokens is None:
+            self.tokens = load_tokens(self.path)
 
-    starts = torch.randint(
-        0, len(tokens) - seq_len, (batch_size,), generator=generator
-    ).tolist()
-    windows = np.stack([tokens[start : start + seq_len + 1] for start in starts])
-    return _to_batch(windows, device)
-
-
-def iter_eval_batches(tokens, batch_size, seq_len, max_batches=None, device=None):
-    # 검증용: 처음부터 겹치지 않게 순서대로 잘라서 매번 같은 구간 평가
-    num_windows = (len(tokens) - 1) // seq_len
-    if num_windows == 0:
-        raise ValueError("token file is shorter than seq_len + 1.")
-
-    for batch_index, first in enumerate(range(0, num_windows, batch_size)):
-        if max_batches is not None and batch_index >= max_batches:
-            break
-        last = min(first + batch_size, num_windows)
-        windows = np.stack(
-            [tokens[i * seq_len : i * seq_len + seq_len + 1] for i in range(first, last)]
+        start = index * self.seq_len
+        window = torch.from_numpy(
+            self.tokens[start : start + self.seq_len + 1].astype(np.int64)
         )
-        yield _to_batch(windows, device)
+        # 정답은 여기서 한 칸 이동한다. 학습·평가에서는 다시 이동하지 않음
+        return window[:-1], window[1:]
+
+
+def make_dataloader(path, batch_size, seq_len, shuffle, seed=None, num_workers=0):
+    # 학습: shuffle=True, 검증: shuffle=False (매번 같은 순서로 평가)
+    generator = torch.Generator().manual_seed(seed) if seed is not None else None
+    return DataLoader(
+        TokenDataset(path, seq_len),
+        batch_size=batch_size,
+        shuffle=shuffle,
+        drop_last=shuffle,
+        generator=generator,
+        num_workers=num_workers,
+        pin_memory=torch.cuda.is_available(),
+    )

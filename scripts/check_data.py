@@ -4,13 +4,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from src.data import (
-    TokenFileWriter,
-    get_batch,
-    iter_eval_batches,
-    load_tokens,
-    split_of,
-)
+from src.data import TokenFileWriter, load_tokens, make_dataloader, split_of
 
 EOS_ID = 2
 
@@ -57,26 +51,25 @@ def check_batches(tmp_dir):
     path = Path(tmp_dir) / "seq.bin"
     with TokenFileWriter(path, vocab_size=49_152) as writer:
         writer.add_document(list(range(1000)))
-    tokens = load_tokens(path)
     batch_size, seq_len = 4, 16
 
-    input_ids, targets = get_batch(
-        tokens, batch_size, seq_len, torch.Generator().manual_seed(0)
-    )
+    train_loader = make_dataloader(path, batch_size, seq_len, shuffle=True, seed=0)
+    input_ids, targets = next(iter(train_loader))
     assert input_ids.shape == targets.shape == (batch_size, seq_len)
     assert input_ids.dtype == targets.dtype == torch.int64
     assert torch.equal(targets[:, :-1], input_ids[:, 1:])
     assert torch.equal(targets[:, -1], input_ids[:, -1] + 1)
 
-    again, _ = get_batch(tokens, batch_size, seq_len, torch.Generator().manual_seed(0))
-    assert torch.equal(again, input_ids)
+    again, _ = next(iter(make_dataloader(path, batch_size, seq_len, shuffle=True, seed=0)))
+    assert torch.equal(again, input_ids)  # 같은 seed면 같은 순서
     print("PASS: train batch shape, dtype and one-step shift")
 
-    windows = torch.cat([x for x, _ in iter_eval_batches(tokens, batch_size, seq_len)])
-    assert windows.shape[0] == (len(tokens) - 1) // seq_len
+    val_loader = make_dataloader(path, batch_size, seq_len, shuffle=False)
+    windows = torch.cat([x for x, _ in val_loader])
+    assert windows.shape[0] == (1000 - 1) // seq_len
     assert torch.equal(windows[:, 0], torch.arange(windows.shape[0]) * seq_len)
     print(f"PASS: eval batches cover {windows.shape[0]} non-overlapping windows")
-    del tokens
+    del train_loader, val_loader
 
 
 def main():
