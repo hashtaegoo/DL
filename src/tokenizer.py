@@ -69,3 +69,9 @@ class TeamTokenizer:
     # skip_special_tokens=True이면 [EOS] 같은 표시용 토큰은 빼고 글만 돌려준다.
     def decode(self, ids, skip_special_tokens = True):
         return self._tokenizer.decode(ids, skip_special_tokens = skip_special_tokens)
+
+    def save(self, path):
+        path = Path(path)
+        path.parent.mkdir(parents = True, exist_ok = True)
+        self._tokenizer.save(str(path))
+        
