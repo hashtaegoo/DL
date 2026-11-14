@@ -219,3 +219,6 @@ __marimo__/
 
 #parquet
 *.parquet
+
+#pytorch file
+*.pt
