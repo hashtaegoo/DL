@@ -54,18 +54,19 @@ def check_batches(tmp_dir):
     batch_size, seq_len = 4, 16
 
     train_loader = make_dataloader(path, batch_size, seq_len, shuffle=True, seed=0)
-    input_ids, targets = next(iter(train_loader))
+    batch = next(iter(train_loader))
+    input_ids, targets = batch["input_ids"], batch["targets"]
     assert input_ids.shape == targets.shape == (batch_size, seq_len)
     assert input_ids.dtype == targets.dtype == torch.int64
     assert torch.equal(targets[:, :-1], input_ids[:, 1:])
     assert torch.equal(targets[:, -1], input_ids[:, -1] + 1)
 
-    again, _ = next(iter(make_dataloader(path, batch_size, seq_len, shuffle=True, seed=0)))
+    again = next(iter(make_dataloader(path, batch_size, seq_len, shuffle=True, seed=0)))["input_ids"]
     assert torch.equal(again, input_ids)  # 같은 seed면 같은 순서
     print("PASS: train batch shape, dtype and one-step shift")
 
     val_loader = make_dataloader(path, batch_size, seq_len, shuffle=False)
-    windows = torch.cat([x for x, _ in val_loader])
+    windows = torch.cat([batch["input_ids"] for batch in val_loader])
     assert windows.shape[0] == (1000 - 1) // seq_len
     assert torch.equal(windows[:, 0], torch.arange(windows.shape[0]) * seq_len)
     print(f"PASS: eval batches cover {windows.shape[0]} non-overlapping windows")

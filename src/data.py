@@ -130,7 +130,7 @@ class TokenDataset(Dataset):
             self.tokens[start : start + self.seq_len + 1].astype(np.int64)
         )
         # 정답은 여기서 한 칸 이동한다. 학습·평가에서는 다시 이동하지 않음
-        return window[:-1], window[1:]
+        return {"input_ids": window[:-1], "targets": window[1:]}
 
 
 def make_dataloader(path, batch_size, seq_len, shuffle, seed=None, num_workers=0):
