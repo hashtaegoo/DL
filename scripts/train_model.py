@@ -22,18 +22,15 @@ def train_step(model, batch, optimizer, device):
     model.train()
     input_ids = batch["input_ids"].to(device)
     targets = batch["targets"].to(device)
-    if input_ids.ndim != 2 or input_ids.shape != targets.shape:
-        raise ValueError("input_ids and targets must have matching [batch, sequence] shapes.")
+    assert input_ids.ndim == 2 and targets.ndim == 2, "input_ids and targets must be 2D tensors."
 
     optimizer.zero_grad(set_to_none=True)
     logits = model(input_ids)
-    # targets는 이미 이동되어 있으므로 여기서 다시 이동하지 않는다.
     loss = F.cross_entropy(
         logits.reshape(-1, logits.size(-1)),
         targets.reshape(-1),
     )
-    if not torch.isfinite(loss).item():
-        raise FloatingPointError("Loss is NaN or infinity.")
+    assert torch.isfinite(loss), "Loss is not finite."
 
     loss.backward()
     torch.nn.utils.clip_grad_norm_(
@@ -77,8 +74,7 @@ def restore_rng_state(checkpoint, device):
     # 모델 생성이 난수를 소비하므로 모든 객체를 복원한 다음 호출한다.
     rng = checkpoint["rng_state"]
     torch.set_rng_state(rng["cpu"])
-    if checkpoint["device_type"] != device.type:
-        print("Device changed: exact numerical reproduction is not guaranteed.")
+    assert checkpoint["device_type"] == device.type, "Device type changed; RNG state may not be restored correctly."
     if device.type == "cuda" and "cuda" in rng:
         if len(rng["cuda"]) == torch.cuda.device_count():
             torch.cuda.set_rng_state_all(rng["cuda"])
@@ -99,10 +95,9 @@ def main():
                         help="Output checkpoint (overwritten at each save).")
     parser.add_argument("--save-every", type=int, default=10)
     args = parser.parse_args()
-    if args.save_every < 1:
-        parser.error("save-every must be positive.")
-    if args.steps < 1 or not 0 < args.lr < float("inf"):
-        parser.error("steps and lr must be positive and finite.")
+    assert args.save_every > 0, "save_every must be positive."
+    assert args.steps >= 1, "steps must be a positive integer."
+    assert 0 < args.lr < float("inf"), "lr must be a positive finite number."
 
     torch.manual_seed(42)
     if args.device == "auto":
@@ -117,12 +112,10 @@ def main():
     checkpoint = None
     if args.resume is not None:
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=True)
-        if checkpoint.get("format_version") != 1 or checkpoint.get("data_mode") != "synthetic_fixed_batch":
-            parser.error("Unsupported checkpoint format or data mode.")
+        assert checkpoint.get("format_version") == 1 and checkpoint.get("data_mode") == "synthetic_fixed_batch", "Unsupported checkpoint format or data mode."
         config = ModelConfig(**checkpoint["model_config"])
         start_step = checkpoint["step"]
-        if args.steps <= start_step:
-            parser.error(f"steps must exceed the saved step ({start_step}).")
+        assert args.steps > start_step, f"steps must exceed the saved step ({start_step})."
     else:
         baseline = ModelConfig.from_json(PROJECT_ROOT / "configs" / "baseline.json")
         # 학습 동작 확인용으로 크기를 줄인다. baseline.json은 변경하지 않는다.
