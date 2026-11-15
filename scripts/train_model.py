@@ -1,4 +1,4 @@
-"""작은 고정 배치로 학습 루프를 확인한다. 실제 사전학습용 데이터는 사용하지 않는다."""
+"""토큰 파일을 작은 모델로 학습하고 epoch 내 위치부터 재개한다."""
 
 import argparse
 from dataclasses import asdict, replace
@@ -8,21 +8,29 @@ import sys
 import torch
 from torch.nn import functional as F
 
+from src.config import ModelConfig
+from src.model import TeamLanguageModel
+from torch.utils.data import DataLoader
+from src.data import load_meta, file_sha256
+from src.sampler import ResumeRandomSampler
+from src.data import TokenDataset
+
 # VS Code에서 파일을 직접 실행해도 src를 찾을 수 있게 한다.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.config import ModelConfig
-from src.model import TeamLanguageModel
+SEED = 42
+BATCH_SIZE = 2
+SEQ_LEN = 32
 
 
 def train_step(model, batch, optimizer, device):
-    """targets = input_ids[:, 1:]이라고 가정."""
+    """입력과 정답은 같은 길이이며, 정답은 데이터에서 이미 한 칸 이동했다."""
     model.train()
     input_ids = batch["input_ids"].to(device)
     targets = batch["targets"].to(device)
-    assert input_ids.ndim == 2 and targets.ndim == 2, "input_ids and targets must be 2D tensors."
+    assert input_ids.ndim == 2 and input_ids.shape == targets.shape, "input_ids and targets must be 2D tensors."
 
     optimizer.zero_grad(set_to_none=True)
     logits = model(input_ids)
@@ -41,7 +49,7 @@ def train_step(model, batch, optimizer, device):
 
 
 
-def save_checkpoint(path, model, optimizer, step, batch, first_loss, device):
+def save_checkpoint(path, model, optimizer, step, epoch, batch_index, device, meta, data_sha256):
     """갱신이 끝난 step의 상태를 저장. 임시 파일을 완성한 뒤 교체."""
     rng_state = {"cpu": torch.get_rng_state()}
     if device.type == "cuda":
@@ -50,18 +58,21 @@ def save_checkpoint(path, model, optimizer, step, batch, first_loss, device):
         rng_state["mps"] = torch.mps.get_rng_state()
 
     checkpoint = {
-        "format_version": 1,
+        "format_version": 2,
         "model_config": asdict(model.config),
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "step": step,
-        "first_loss": first_loss,
-        # 실제 데이터 연결 전이므로 동일한 임시 배치 자체를 보관한다.
-        "batch": {key: value.detach().cpu() for key, value in batch.items()},
+        "epoch": epoch,
+        "batch_index": batch_index,  # 현재 epoch에서 완료한 배치 수
+        "seed": SEED,
+        "batch_size": BATCH_SIZE,
+        "seq_len": SEQ_LEN,
         "rng_state": rng_state,
         "device_type": device.type,
-        "tokenizer_id": None,  # 임시 토큰에는 실제 토크나이저가 없다.
-        "data_mode": "synthetic_fixed_batch",
+        "tokenizer_sha256": meta["tokenizer_sha256"],
+        "data_mode": "small_model", #실제 학습에서는 "full_model"로 변경
+        "data_sha256": data_sha256,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -91,15 +102,18 @@ def main():
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     parser.add_argument("--resume", type=Path, help="Checkpoint to resume from.")
     parser.add_argument("--checkpoint", type=Path,
-                        default=PROJECT_ROOT / "checkpoints" / "smoke_test.pt",
+                        default=PROJECT_ROOT / "checkpoints" / "small_model.pt",
                         help="Output checkpoint (overwritten at each save).")
     parser.add_argument("--save-every", type=int, default=10)
+    parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data" / "small")
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--seq-len", type=int, default=SEQ_LEN)
     args = parser.parse_args()
     assert args.save_every > 0, "save_every must be positive."
     assert args.steps >= 1, "steps must be a positive integer."
     assert 0 < args.lr < float("inf"), "lr must be a positive finite number."
 
-    torch.manual_seed(42)
+    torch.manual_seed(SEED) 
     if args.device == "auto":
         device = torch.device(
             "cuda" if torch.cuda.is_available()
@@ -109,63 +123,100 @@ def main():
     else:
         device = torch.device(args.device)
 
+    data_dir = args.data_dir
+    meta = load_meta(data_dir)
+    dataset = TokenDataset(data_dir / "train.bin", SEQ_LEN)
+    batches_per_epoch = len(dataset) // BATCH_SIZE  # drop_last=True
+    assert batches_per_epoch > 0, "Dataset is too small for the given batch size."
+    data_sha256 = file_sha256(data_dir / "train.bin")
+
     checkpoint = None
+    epoch = 0
+    batch_index = 0  # 현재 epoch에서 학습을 완료한 배치 수
+    step = 0        # 전체 epoch의 optimizer 갱신 횟수
     if args.resume is not None:
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=True)
-        assert checkpoint.get("format_version") == 1 and checkpoint.get("data_mode") == "synthetic_fixed_batch", "Unsupported checkpoint format or data mode."
+        expected = {
+            "format_version": 2, "data_mode": "small_model",
+            "seed": SEED, "batch_size": BATCH_SIZE, "seq_len": SEQ_LEN,
+            "tokenizer_sha256": meta["tokenizer_sha256"],
+            "data_sha256": data_sha256,
+        }
+        for key, value in expected.items():
+            assert checkpoint.get(key) == value, f"Checkpoint {key} mismatch: expected {value}, got {checkpoint.get(key)}"
         config = ModelConfig(**checkpoint["model_config"])
-        start_step = checkpoint["step"]
-        assert args.steps > start_step, f"steps must exceed the saved step ({start_step})."
+        assert config.vocab_size == meta["vocab_size"], "Checkpoint vocab_size mismatch."
+        epoch = checkpoint["epoch"]
+        batch_index = checkpoint["batch_index"]
+        step = checkpoint["step"]
+        assert epoch >= 0 and 0 <= batch_index < batches_per_epoch, "Invalid checkpoint data position."
+        assert step == epoch * batches_per_epoch + batch_index, "Checkpoint step and data position disagree."
+        assert args.steps > step, f"steps must exceed saved step {step}."
     else:
         baseline = ModelConfig.from_json(PROJECT_ROOT / "configs" / "baseline.json")
-        # 학습 동작 확인용으로 크기를 줄인다. baseline.json은 변경하지 않는다.
         config = replace(
-            baseline, vocab_size=256, hidden_size=64, intermediate_size=128,
-            num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
-            max_seq_len=32, attention_dropout=0.0,
+            baseline, vocab_size=meta["vocab_size"], hidden_size=64,
+            intermediate_size=128, num_hidden_layers=2,
+            num_attention_heads=4, num_key_value_heads=2,
+            max_seq_len=SEQ_LEN, attention_dropout=0.0,
         )
-        start_step = 0
 
     model = TeamLanguageModel(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     if checkpoint is not None:
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
-        # optimizer 복원 시 저장된 학습률도 복원된다. --lr은 새 학습에만 적용된다.
-        batch = checkpoint["batch"]
-        first_loss = checkpoint["first_loss"]
         restore_rng_state(checkpoint, device)
-        print(f"Resumed step {start_step}; lr={optimizer.param_groups[0]['lr']}")
-    else:
-        # 실제 데이터 연결 시 이 부분을 데이터 담당자의 DataLoader로 교체한다.
-        tokens = torch.randint(0, config.vocab_size, (2, 17))
-        batch = {
-            "input_ids": tokens[:, :-1].contiguous(),
-            "targets": tokens[:, 1:].contiguous(),
-        }
-        first_loss = None
+        print(f"Resumed: step={step}, epoch={epoch}, batch_index={batch_index}")
 
     print(f"Device: {device} | Parameters: {model.count_parameters():,}")
-    print("Smoke test: repeated synthetic batch; this is not pretraining.")
-    for step in range(start_step + 1, args.steps + 1):
-        loss = train_step(model, batch, optimizer, device)
-        if first_loss is None:
-            first_loss = loss
-        print(f"step {step:03d}/{args.steps} | loss {loss:.4f}")
-        if step % args.save_every == 0 or step == args.steps:
-            save_checkpoint(args.checkpoint, model, optimizer, step, batch, first_loss, device)
+    print(f"Batches per epoch: {batches_per_epoch}")
+    loss_sum = 0.0
+    token_count = 0
+    while step < args.steps:
+        sampler = ResumeRandomSampler(
+            dataset,
+            seed=SEED + epoch,
+            start_index=batch_index * BATCH_SIZE,
+        )
+        train_loader = DataLoader(
+            dataset,
+            batch_size=BATCH_SIZE,
+            sampler=sampler,
+            drop_last=True,
+            num_workers=0,
+            pin_memory=device.type == "cuda",
+            # DataLoader의 난수를 모델의 난수와 분리한다.
+            generator=torch.Generator().manual_seed(SEED + epoch),
+        )
 
-    # 마지막 optimizer 갱신 이후 같은 배치의 손실을 확인한다.
-    model.eval()
-    with torch.no_grad():
-        logits = model(batch["input_ids"].to(device))
-        final_loss = F.cross_entropy(
-            logits.reshape(-1, config.vocab_size),
-            batch["targets"].to(device).reshape(-1),
-        ).item()
-    print(f"Same-batch loss: {first_loss:.4f} -> {final_loss:.4f}")
+        for batch in train_loader:
+            loss = train_step(model, batch, optimizer, device)
+            step += 1
+            batch_index += 1
+            num_tokens = batch["targets"].numel()
+            loss_sum += loss * num_tokens
+            token_count += num_tokens
+            print(
+                f"step {step}/{args.steps} | epoch {epoch} | "
+                f"batch {batch_index}/{batches_per_epoch} | loss {loss:.4f}"
+            )
+
+            # 마지막 배치 직후에는 다음 epoch의 시작 위치를 저장한다.
+            if batch_index == batches_per_epoch:
+                epoch += 1
+                batch_index = 0
+
+            if step % args.save_every == 0 or step == args.steps:
+                save_checkpoint(
+                    args.checkpoint, model, optimizer, step, epoch,
+                    batch_index, device, meta, data_sha256,
+                )
+            if step >= args.steps:
+                break
+
+    print(f"Mean training loss (this run): {loss_sum / token_count:.4f}")
 
 
 if __name__ == "__main__":
     main()
-
