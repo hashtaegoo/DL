@@ -218,8 +218,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-#parquet
+# Project data and training outputs
+/data/
+/checkpoints/
+/outputs/
+/runs/
 *.parquet
+.venv312/
 
 #pytorch file
 *.pt
