@@ -1,0 +1,2 @@
+# tokenizer.json은 해시로 같은 파일인지 확인하므로, OS와 상관없이 줄바꿈을 LF로 고정한다.
+tokenizer/tokenizer.json text eol=lf
