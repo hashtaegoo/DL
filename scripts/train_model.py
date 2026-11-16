@@ -53,7 +53,7 @@ def main():
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     parser.add_argument("--resume", type=Path, help="Checkpoint to resume from.")
     parser.add_argument("--checkpoint", type=Path,
-                        default=PROJECT_ROOT / "checkpoints" / "small_model.pt",
+                        default=None,
                         help="Output checkpoint (overwritten at each save).")
     parser.add_argument("--save-every",
                         type=int,
@@ -65,6 +65,7 @@ def main():
                         type=int,
                         default=None,
                         help="Maximum number of batches to evaluate at each checkpoint.")
+    parser.add_argument("--full-model", action="store_true", help="Train the full model instead of a small model.")
     args = parser.parse_args()
 
     assert args.steps >= 1, "steps must be a positive integer."
@@ -97,6 +98,10 @@ def main():
     if args.eval_every <= 0:
         raise ValueError("eval_every must be positive.")
 
+    if args.checkpoint is None:
+        file_name = "full_model.pt" if args.full_model else "small_model.pt"
+        args.checkpoint = PROJECT_ROOT / "checkpoints" / file_name
+
     data_dir = args.data_dir
     meta = load_meta(data_dir)
     dataset = TokenDataset(data_dir / "train.bin", SEQ_LEN)
@@ -108,10 +113,11 @@ def main():
     epoch = 0
     batch_index = 0  # 현재 epoch에서 학습을 완료한 배치 수
     step = 0        # 전체 epoch의 optimizer 갱신 횟수
+    data_mode = "small_model" if not args.full_model else "full_model"
     if args.resume is not None:
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=True)
         expected = {
-            "format_version": 2, "data_mode": "small_model",
+            "format_version": 2, "data_mode": data_mode,
             "seed": SEED, "batch_size": BATCH_SIZE, "seq_len": SEQ_LEN,
             "tokenizer_sha256": meta["tokenizer_sha256"],
             "data_sha256": data_sha256,
@@ -128,12 +134,18 @@ def main():
         assert args.steps > step, f"steps must exceed saved step {step}."
     else:
         baseline = ModelConfig.from_json(PROJECT_ROOT / "configs" / "baseline.json")
-        config = replace(
-            baseline, vocab_size=meta["vocab_size"], hidden_size=64,
-            intermediate_size=128, num_hidden_layers=2,
-            num_attention_heads=4, num_key_value_heads=2,
-            max_seq_len=SEQ_LEN, attention_dropout=0.0,
-        )
+        if not args.full_model:
+            config = replace(
+                baseline, vocab_size=meta["vocab_size"], hidden_size=64,
+                intermediate_size=128, num_hidden_layers=2,
+                num_attention_heads=4, num_key_value_heads=2,
+                max_seq_len=SEQ_LEN, attention_dropout=0.0,
+            )
+        else:
+            config = replace(
+                baseline, vocab_size=meta["vocab_size"]
+            )
+        
 
     model = TeamLanguageModel(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
@@ -207,14 +219,14 @@ def main():
                     min_eval_loss = val_loss["loss"]
                     save_checkpoint(
                         best_checkpoint_path, model, optimizer, step, epoch,
-                        batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN
+                        batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode
                     )
-                print(f"[eval] step={step} | val_loss={val_loss["loss"]:.4f} | num_tokens={val_loss["num_tokens"]}")
+                print(f"[eval] step={step} | val_loss={val_loss['loss']:.4f} | num_tokens={val_loss['num_tokens']}")
 
             if step % args.save_every == 0 or step == args.steps:
                 save_checkpoint(
                     args.checkpoint, model, optimizer, step, epoch,
-                    batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN
+                    batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode
                 )
             if step >= args.steps:
                 break

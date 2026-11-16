@@ -2,7 +2,7 @@ import torch
 from dataclasses import asdict
 
 
-def save_checkpoint(path, model, optimizer, step, epoch, batch_index, device, meta, data_sha256, seed, batch_size, seq_len):
+def save_checkpoint(path, model, optimizer, step, epoch, batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode):
     """갱신이 끝난 step의 상태를 저장. 임시 파일을 완성한 뒤 교체."""
     rng_state = {"cpu": torch.get_rng_state()}
     if device.type == "cuda":
@@ -24,7 +24,7 @@ def save_checkpoint(path, model, optimizer, step, epoch, batch_index, device, me
         "rng_state": rng_state,
         "device_type": device.type,
         "tokenizer_sha256": meta["tokenizer_sha256"],
-        "data_mode": "small_model", #실제 학습에서는 "full_model"로 변경
+        "data_mode": data_mode,
         "data_sha256": data_sha256,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
