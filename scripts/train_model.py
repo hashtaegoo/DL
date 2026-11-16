@@ -129,7 +129,7 @@ def main():
         epoch = checkpoint["epoch"]
         batch_index = checkpoint["batch_index"]
         step = checkpoint["step"]
-        min_eval_loss = checkpoint["min_eval_loss"]
+        min_eval_loss = checkpoint["best_val_loss"]
         assert epoch >= 0 and 0 <= batch_index < batches_per_epoch, "Invalid checkpoint data position."
         assert step == epoch * batches_per_epoch + batch_index, "Checkpoint step and data position disagree."
         assert args.steps > step, f"steps must exceed saved step {step}."
@@ -176,15 +176,15 @@ def main():
         generator=torch.Generator().manual_seed(SEED),
     )
 
+    best_checkpoint_path = args.checkpoint.with_name(args.checkpoint.stem + "_best" + args.checkpoint.suffix)
     before_train_loss = evaluate(model, val_loader, device, max_batches=args.eval_max_batches)
     if before_train_loss["loss"] < min_eval_loss:
         min_eval_loss = before_train_loss["loss"]
         save_checkpoint(
-            args.checkpoint, model, optimizer, step, epoch,
+            best_checkpoint_path, model, optimizer, step, epoch,
             batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode, min_eval_loss
         )
     print(f"[eval] step={step} | val_loss={before_train_loss["loss"]:.4f} | num_tokens={before_train_loss["num_tokens"]}")
-    best_checkpoint_path = args.checkpoint.with_name(args.checkpoint.stem + "_best" + args.checkpoint.suffix)
 
     while step < args.steps:
         sampler = ResumeRandomSampler(
