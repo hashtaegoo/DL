@@ -71,6 +71,7 @@ class TrainConfig:
     batch_size: int
     seq_len: int
     save_every: int
+    eval_every: int
 
     def __post_init__(self):
         positive_integer_fields = (
@@ -78,6 +79,7 @@ class TrainConfig:
             "batch_size",
             "seq_len",
             "save_every",
+            "eval_every"
         )
 
         for name in positive_integer_fields:

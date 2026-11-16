@@ -7,14 +7,15 @@ import sys
 
 import torch
 from torch.nn import functional as F
+from torch.utils.data import DataLoader
+from src.data import load_meta, file_sha256
 
 from src.config import ModelConfig, TrainConfig
 from src.model import TeamLanguageModel
-from torch.utils.data import DataLoader
-from src.data import load_meta, file_sha256
 from src.sampler import ResumeRandomSampler
 from src.data import TokenDataset
 from src.checkpoint import save_checkpoint, restore_rng_state
+from src.evaluate import evaluate
 
 # VS Code에서 파일을 직접 실행해도 src를 찾을 수 있게 한다.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,11 @@ def main():
                         default=None,
                         help="Checkpoint interval; overrides configs/train.json.",)
     parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data" / "small")
+    parser.add_argument("--eval-every", type=int, default=None, help="Evaluation interval.")
+    parser.add_argument("--eval-max-batches",
+                        type=int,
+                        default=None,
+                        help="Maximum number of batches to evaluate at each checkpoint.")
     args = parser.parse_args()
 
     assert args.steps >= 1, "steps must be a positive integer."
@@ -85,6 +91,11 @@ def main():
         args.save_every = train_config.save_every
     if args.save_every <= 0:
         raise ValueError("save_every must be positive.")
+
+    if args.eval_every is None:
+        args.eval_every = train_config.eval_every
+    if args.eval_every <= 0:
+        raise ValueError("eval_every must be positive.")
 
     data_dir = args.data_dir
     meta = load_meta(data_dir)
@@ -136,6 +147,26 @@ def main():
     print(f"Batches per epoch: {batches_per_epoch}")
     loss_sum = 0.0
     token_count = 0
+    val_dataset = TokenDataset(
+        data_dir / "val.bin",
+        SEQ_LEN,
+    )
+
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=BATCH_SIZE,
+        shuffle=False,
+        drop_last=False,
+        num_workers=0,
+        pin_memory=device.type == "cuda",
+        generator=torch.Generator().manual_seed(SEED),
+    )
+
+    before_train_loss = evaluate(model, val_loader, device, max_batches=args.eval_max_batches)
+    print(f"[eval] step={step} | val_loss={before_train_loss["loss"]:.4f} | num_tokens={before_train_loss["num_tokens"]}")
+    min_eval_loss = before_train_loss["loss"]
+    best_checkpoint_path = args.checkpoint.with_name(args.checkpoint.stem + "_best" + args.checkpoint.suffix)
+
     while step < args.steps:
         sampler = ResumeRandomSampler(
             dataset,
@@ -169,6 +200,16 @@ def main():
             if batch_index == batches_per_epoch:
                 epoch += 1
                 batch_index = 0
+
+            if step % args.eval_every == 0 or step == args.steps:
+                val_loss = evaluate(model, val_loader, device, max_batches=args.eval_max_batches)
+                if val_loss["loss"] < min_eval_loss:
+                    min_eval_loss = val_loss["loss"]
+                    save_checkpoint(
+                        best_checkpoint_path, model, optimizer, step, epoch,
+                        batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN
+                    )
+                print(f"[eval] step={step} | val_loss={val_loss["loss"]:.4f} | num_tokens={val_loss["num_tokens"]}")
 
             if step % args.save_every == 0 or step == args.steps:
                 save_checkpoint(
