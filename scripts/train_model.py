@@ -8,7 +8,7 @@ import sys
 import torch
 from torch.nn import functional as F
 
-from src.config import ModelConfig
+from src.config import ModelConfig, TrainConfig
 from src.model import TeamLanguageModel
 from torch.utils.data import DataLoader
 from src.data import load_meta, file_sha256
@@ -20,10 +20,6 @@ from src.checkpoint import save_checkpoint, restore_rng_state
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(PROJECT_ROOT))
-
-SEED = 42
-BATCH_SIZE = 8
-SEQ_LEN = 32
 
 
 def train_step(model, batch, optimizer, device):
@@ -60,14 +56,12 @@ def main():
                         help="Output checkpoint (overwritten at each save).")
     parser.add_argument("--save-every", type=int, default=10)
     parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data" / "small")
-    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
-    parser.add_argument("--seq-len", type=int, default=SEQ_LEN)
     args = parser.parse_args()
     assert args.save_every > 0, "save_every must be positive."
     assert args.steps >= 1, "steps must be a positive integer."
     assert 0 < args.lr < float("inf"), "lr must be a positive finite number."
 
-    torch.manual_seed(SEED) 
+
     if args.device == "auto":
         device = torch.device(
             "cuda" if torch.cuda.is_available()
@@ -77,6 +71,10 @@ def main():
     else:
         device = torch.device(args.device)
 
+    train_config = TrainConfig.from_json(PROJECT_ROOT / "configs" / "train.json")
+    SEED = train_config.train_seed
+    BATCH_SIZE = train_config.batch_size
+    SEQ_LEN = train_config.seq_len
     data_dir = args.data_dir
     meta = load_meta(data_dir)
     dataset = TokenDataset(data_dir / "train.bin", SEQ_LEN)

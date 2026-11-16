@@ -64,3 +64,28 @@ class ModelConfig:
     def from_json(cls, path):
         with Path(path).open("r", encoding="utf-8") as file:
             return cls(**json.load(file))
+
+@dataclass
+class TrainConfig:
+    train_seed: int
+    batch_size: int
+    seq_len: int
+    save_every: int
+
+    def __post_init__(self):
+        positive_integer_fields = (
+            "train_seed",
+            "batch_size",
+            "seq_len",
+            "save_every",
+        )
+
+        for name in positive_integer_fields:
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+
+    @classmethod
+    def from_json(cls, path):
+        with Path(path).open("r", encoding="utf-8") as file:
+            return cls(**json.load(file))
