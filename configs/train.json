@@ -1,5 +1,5 @@
 {
-    "seed": 42,
+    "train_seed": 42,
     "batch_size": 8,
     "seq_len": 16,
     "save_every": 10

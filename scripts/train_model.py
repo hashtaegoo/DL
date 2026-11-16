@@ -54,10 +54,13 @@ def main():
     parser.add_argument("--checkpoint", type=Path,
                         default=PROJECT_ROOT / "checkpoints" / "small_model.pt",
                         help="Output checkpoint (overwritten at each save).")
-    parser.add_argument("--save-every", type=int, default=10)
+    parser.add_argument("--save-every",
+                        type=int,
+                        default=None,
+                        help="Checkpoint interval; overrides configs/train.json.",)
     parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data" / "small")
     args = parser.parse_args()
-    assert args.save_every > 0, "save_every must be positive."
+
     assert args.steps >= 1, "steps must be a positive integer."
     assert 0 < args.lr < float("inf"), "lr must be a positive finite number."
 
@@ -75,6 +78,14 @@ def main():
     SEED = train_config.train_seed
     BATCH_SIZE = train_config.batch_size
     SEQ_LEN = train_config.seq_len
+
+    torch.manual_seed(SEED)
+
+    if args.save_every is None:
+        args.save_every = train_config.save_every
+    if args.save_every <= 0:
+        raise ValueError("save_every must be positive.")
+
     data_dir = args.data_dir
     meta = load_meta(data_dir)
     dataset = TokenDataset(data_dir / "train.bin", SEQ_LEN)
