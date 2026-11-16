@@ -69,7 +69,8 @@ class ModelConfig:
 class TrainConfig:
     train_seed: int
     batch_size: int
-    seq_len: int
+    small_model_seq_len: int
+    full_model_seq_len: int
     save_every: int
     eval_every: int
 
@@ -77,7 +78,8 @@ class TrainConfig:
         positive_integer_fields = (
             "train_seed",
             "batch_size",
-            "seq_len",
+            "small_model_seq_len",
+            "full_model_seq_len",
             "save_every",
             "eval_every"
         )

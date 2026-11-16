@@ -84,7 +84,7 @@ def main():
     train_config = TrainConfig.from_json(PROJECT_ROOT / "configs" / "train.json")
     SEED = train_config.train_seed
     BATCH_SIZE = train_config.batch_size
-    SEQ_LEN = train_config.seq_len
+    SEQ_LEN = train_config.full_model_seq_len if args.full_model else train_config.small_model_seq_len
 
     torch.manual_seed(SEED)
 
@@ -129,11 +129,13 @@ def main():
         epoch = checkpoint["epoch"]
         batch_index = checkpoint["batch_index"]
         step = checkpoint["step"]
+        min_eval_loss = checkpoint["min_eval_loss"]
         assert epoch >= 0 and 0 <= batch_index < batches_per_epoch, "Invalid checkpoint data position."
         assert step == epoch * batches_per_epoch + batch_index, "Checkpoint step and data position disagree."
         assert args.steps > step, f"steps must exceed saved step {step}."
     else:
         baseline = ModelConfig.from_json(PROJECT_ROOT / "configs" / "baseline.json")
+        min_eval_loss = float("inf")
         if not args.full_model:
             config = replace(
                 baseline, vocab_size=meta["vocab_size"], hidden_size=64,
@@ -175,8 +177,13 @@ def main():
     )
 
     before_train_loss = evaluate(model, val_loader, device, max_batches=args.eval_max_batches)
+    if before_train_loss["loss"] < min_eval_loss:
+        min_eval_loss = before_train_loss["loss"]
+        save_checkpoint(
+            args.checkpoint, model, optimizer, step, epoch,
+            batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode, min_eval_loss
+        )
     print(f"[eval] step={step} | val_loss={before_train_loss["loss"]:.4f} | num_tokens={before_train_loss["num_tokens"]}")
-    min_eval_loss = before_train_loss["loss"]
     best_checkpoint_path = args.checkpoint.with_name(args.checkpoint.stem + "_best" + args.checkpoint.suffix)
 
     while step < args.steps:
@@ -219,14 +226,14 @@ def main():
                     min_eval_loss = val_loss["loss"]
                     save_checkpoint(
                         best_checkpoint_path, model, optimizer, step, epoch,
-                        batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode
+                        batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode, min_eval_loss
                     )
                 print(f"[eval] step={step} | val_loss={val_loss['loss']:.4f} | num_tokens={val_loss['num_tokens']}")
 
             if step % args.save_every == 0 or step == args.steps:
                 save_checkpoint(
                     args.checkpoint, model, optimizer, step, epoch,
-                    batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode
+                    batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN, data_mode, min_eval_loss
                 )
             if step >= args.steps:
                 break
