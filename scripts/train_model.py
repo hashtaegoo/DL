@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader
 from src.data import load_meta, file_sha256
 from src.sampler import ResumeRandomSampler
 from src.data import TokenDataset
+from src.checkpoint import save_checkpoint, restore_rng_state
 
 # VS Code에서 파일을 직접 실행해도 src를 찾을 수 있게 한다.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(PROJECT_ROOT))
 
 SEED = 42
-BATCH_SIZE = 2
+BATCH_SIZE = 8
 SEQ_LEN = 32
 
 
@@ -46,53 +47,6 @@ def train_step(model, batch, optimizer, device):
     )
     optimizer.step()
     return loss.detach().item()
-
-
-
-def save_checkpoint(path, model, optimizer, step, epoch, batch_index, device, meta, data_sha256):
-    """갱신이 끝난 step의 상태를 저장. 임시 파일을 완성한 뒤 교체."""
-    rng_state = {"cpu": torch.get_rng_state()}
-    if device.type == "cuda":
-        rng_state["cuda"] = torch.cuda.get_rng_state_all()
-    elif device.type == "mps":
-        rng_state["mps"] = torch.mps.get_rng_state()
-
-    checkpoint = {
-        "format_version": 2,
-        "model_config": asdict(model.config),
-        "model_state_dict": model.state_dict(),
-        "optimizer_state_dict": optimizer.state_dict(),
-        "step": step,
-        "epoch": epoch,
-        "batch_index": batch_index,  # 현재 epoch에서 완료한 배치 수
-        "seed": SEED,
-        "batch_size": BATCH_SIZE,
-        "seq_len": SEQ_LEN,
-        "rng_state": rng_state,
-        "device_type": device.type,
-        "tokenizer_sha256": meta["tokenizer_sha256"],
-        "data_mode": "small_model", #실제 학습에서는 "full_model"로 변경
-        "data_sha256": data_sha256,
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    torch.save(checkpoint, temporary)
-    temporary.replace(path)
-    print(f"Saved checkpoint: {path} (step {step})")
-
-
-def restore_rng_state(checkpoint, device):
-    # 모델 생성이 난수를 소비하므로 모든 객체를 복원한 다음 호출한다.
-    rng = checkpoint["rng_state"]
-    torch.set_rng_state(rng["cpu"])
-    assert checkpoint["device_type"] == device.type, "Device type changed; RNG state may not be restored correctly."
-    if device.type == "cuda" and "cuda" in rng:
-        if len(rng["cuda"]) == torch.cuda.device_count():
-            torch.cuda.set_rng_state_all(rng["cuda"])
-        else:
-            print("CUDA device count changed: GPU RNG states were not restored.")
-    elif device.type == "mps" and "mps" in rng:
-        torch.mps.set_rng_state(rng["mps"])
 
 
 def main():
@@ -210,7 +164,7 @@ def main():
             if step % args.save_every == 0 or step == args.steps:
                 save_checkpoint(
                     args.checkpoint, model, optimizer, step, epoch,
-                    batch_index, device, meta, data_sha256,
+                    batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN
                 )
             if step >= args.steps:
                 break
