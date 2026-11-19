@@ -34,7 +34,8 @@ def train_step(model, batch, optimizer, device):
 def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
           epochs, batch_size, seq_len, seed, checkpoint_path, save_every,
           eval_every, eval_max_batches=None, epoch=0, batch_index=0,
-          step=0, min_eval_loss=float("inf"), data_mode="small_model", logger=None):
+          step=0, min_eval_loss=float("inf"), data_mode="small_model", logger=None,
+          scheduler=None, scheduler_config=None):
     """epochs는 총 목표 epoch 수. epoch/batch_index는 다음 읽을 위치다.
 
     저장·평가 주기는 현재 epoch에서 완료한 배치 수 기준이다.
@@ -82,7 +83,8 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
         min_eval_loss = before_train_loss["loss"]
         save_checkpoint(
             best_checkpoint_path, model, optimizer, step, epoch,
-            batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode, min_eval_loss
+            batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode, min_eval_loss,
+            scheduler=scheduler, scheduler_config=scheduler_config
         )
     print(f"[eval] step={step} | val_loss={before_train_loss["loss"]:.4f} | num_tokens={before_train_loss["num_tokens"]}")
 
@@ -107,7 +109,10 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
         )
 
         for batch in train_loader:
+            learning_rate = optimizer.param_groups[0]["lr"]
             loss = train_step(model, batch, optimizer, device)
+            if scheduler is not None:
+                scheduler.step()
             step += 1
             batch_index += 1
             num_tokens = batch["targets"].numel()
@@ -117,11 +122,11 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
             token_count += num_tokens
             print(
                 f"epoch {current_epoch + 1}/{epochs} | "
-                f"batch {batch_index}/{batches_per_epoch} | loss {loss:.4f}"
+                f"batch {batch_index}/{batches_per_epoch} | loss {loss:.4f} | lr {learning_rate:.6g}"
             )
 
             log("train", step=step, epoch=current_epoch, batch_index=batch_index,
-                train_loss=loss, learning_rate=optimizer.param_groups[0]["lr"],
+                train_loss=loss, learning_rate=learning_rate,
                 num_tokens=num_tokens, tokens_seen=step * batch_size * seq_len)
 
             # 마지막 배치 직후에는 다음 epoch의 시작 위치를 저장한다.
@@ -140,14 +145,16 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
                     min_eval_loss = val_loss["loss"]
                     save_checkpoint(
                         best_checkpoint_path, model, optimizer, step, epoch,
-                        batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode, min_eval_loss
+                        batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode, min_eval_loss,
+            scheduler=scheduler, scheduler_config=scheduler_config
                     )
                 print(f"[eval] step={step} | val_loss={val_loss['loss']:.4f} | num_tokens={val_loss['num_tokens']}")
 
             if completed_batches % save_every == 0 or epoch_finished:
                 save_checkpoint(
                     checkpoint_path, model, optimizer, step, epoch,
-                    batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode, min_eval_loss
+                    batch_index, device, meta, data_sha256, seed, batch_size, seq_len, data_mode, min_eval_loss,
+            scheduler=scheduler, scheduler_config=scheduler_config
                 )
 
 

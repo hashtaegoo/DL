@@ -73,8 +73,14 @@ class TrainConfig:
     full_model_seq_len: int
     save_every: int
     eval_every: int
+    warmup_ratio: float = 0.03
+    min_lr_ratio: float = 0.1
 
     def __post_init__(self):
+        if not 0 <= self.warmup_ratio < 1:
+            raise ValueError("warmup_ratio must be in [0, 1).")
+        if not 0 <= self.min_lr_ratio <= 1:
+            raise ValueError("min_lr_ratio must be in [0, 1].")
         positive_integer_fields = (
             "train_seed",
             "batch_size",

@@ -21,6 +21,7 @@ from src.model import TeamLanguageModel
 from src.data import TokenDataset
 from src.checkpoint import restore_rng_state
 from src.train import train
+from src.scheduler import build_scheduler
 from src.run_logger import RunLogger
 
 
@@ -53,6 +54,8 @@ def main():
                         help="Maximum number of batches to evaluate at each checkpoint.")
     parser.add_argument("--full-model", action="store_true", help="Train the full model instead of a small model.")
     parser.add_argument("--log-dir", type=Path, default=PROJECT_ROOT / "logs")
+    parser.add_argument("--scheduler", choices=("none", "cosine"), default="cosine",
+                        help="cosine: linear warmup then cosine decay; none: constant LR.")
     args = parser.parse_args()
 
     assert args.epochs >= 1, "epochs must be positive."
@@ -140,9 +143,20 @@ def main():
     assert SEQ_LEN <= config.max_seq_len, "seq_len exceeds model max_seq_len."
     model = TeamLanguageModel(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    scheduler, scheduler_config = build_scheduler(
+        optimizer, args.scheduler, args.epochs * batches_per_epoch,
+        train_config.warmup_ratio, train_config.min_lr_ratio,
+    )
     if checkpoint is not None:
+        saved_scheduler_config = checkpoint.get("scheduler_config", {"name": "none"})
+        if saved_scheduler_config != scheduler_config:
+            raise ValueError("Scheduler settings changed. Resume with the original scheduler, epochs, lr and ratios.")
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if scheduler is not None:
+            scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+            if scheduler.last_epoch != step:
+                raise ValueError("Scheduler progress does not match checkpoint step.")
         restore_rng_state(checkpoint, device)
         print(f"Resumed: step={step}, epoch={epoch}, batch_index={batch_index}")
 
@@ -151,6 +165,7 @@ def main():
             "command": [sys.executable, *sys.argv],
             "arguments": vars(args), "seed": SEED,
             "model_config": asdict(config), "train_config": asdict(train_config),
+            "scheduler": scheduler_config,
             "effective_seq_len": SEQ_LEN, "data_mode": data_mode,
             "optimizer": {"name": "AdamW", "effective_lr": optimizer.param_groups[0]["lr"]},
             "data_meta": meta, "train_sha256": data_sha256,
@@ -173,6 +188,7 @@ def main():
             eval_max_batches=args.eval_max_batches,
             epoch=epoch, batch_index=batch_index, step=step,
             min_eval_loss=min_eval_loss, data_mode=data_mode, logger=logger,
+            scheduler=scheduler, scheduler_config=scheduler_config,
         )
 
 

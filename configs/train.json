@@ -4,5 +4,7 @@
     "small_model_seq_len": 32,
     "full_model_seq_len": 1024,
     "save_every": 10,
-    "eval_every": 10
+    "eval_every": 10,
+    "warmup_ratio": 0.03,
+    "min_lr_ratio": 0.1
 }
