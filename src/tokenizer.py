@@ -70,6 +70,7 @@ class TeamTokenizer:
     def decode(self, ids, skip_special_tokens = True):
         return self._tokenizer.decode(ids, skip_special_tokens = skip_special_tokens)
 
+    # 토크나이저를 파일로 저장한다. 폴더가 없으면 만든다.
     def save(self, path):
         path = Path(path)
         path.parent.mkdir(parents = True, exist_ok = True)
