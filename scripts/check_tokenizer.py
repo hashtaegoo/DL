@@ -14,7 +14,7 @@ from src.tokenizer import DEFAULT_TOKENIZER_PATH, TeamTokenizer
 SAMPLES = [
     "Hello, students!",
     "In 2026, a 134,515,008-parameter model was trained.",
-    "딥러닝 팁 프로젝트 한글 테스트",
+    "딥러닝 팀 프로젝트 한글 테스트",
     "Emoji 😭😂🤣🥲",
     "Line one\nLine two\n\n    indented line",
 ]
