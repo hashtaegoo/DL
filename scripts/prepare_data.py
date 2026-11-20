@@ -21,6 +21,8 @@ from src.tokenizer import TeamTokenizer
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--num-docs", type=int, default=20_000)
+    # 서버에서는 --data-dir /data/fineweb-edu/sample/10BT, 생략하면 HF에서 받아 옴
+    parser.add_argument("--data-dir", default=None)
     parser.add_argument("--val-fraction", type=float, default=0.01)
     parser.add_argument("--tokenizer", default="tokenizer/tokenizer.json")
     parser.add_argument("--out-dir", default="data/small")
@@ -46,7 +48,9 @@ def main():
         pending[split] = []
 
     start_time = time.time()
-    documents = iter_documents(args.num_docs, val_fraction=args.val_fraction)
+    documents = iter_documents(
+        args.num_docs, val_fraction=args.val_fraction, data_dir=args.data_dir
+    )
     for doc_id, text in tqdm(documents, total=args.num_docs, unit="doc"):
         split = split_of(doc_id, args.val_fraction)
         pending[split].append(text)

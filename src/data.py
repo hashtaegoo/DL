@@ -27,12 +27,18 @@ def split_of(doc_id, val_fraction=VAL_FRACTION):
     return "val" if position < val_fraction else "train"
 
 
-def iter_documents(num_docs, split=None, val_fraction=VAL_FRACTION):
+def iter_documents(num_docs, split=None, val_fraction=VAL_FRACTION, data_dir=None):
     from datasets import load_dataset
 
-    dataset = load_dataset(
-        DATASET_NAME, name=DATASET_CONFIG, split="train", streaming=True
-    )
+    if data_dir is None:
+        dataset = load_dataset(
+            DATASET_NAME, name=DATASET_CONFIG, split="train", streaming=True
+        )
+    else:
+        # 서버에 저장된 parquet를 읽는다
+        dataset = load_dataset(
+            "parquet", data_files=f"{data_dir}/*.parquet", split="train", streaming=True
+        )
     for index, example in enumerate(dataset):
         if index >= num_docs:
             break
