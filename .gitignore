@@ -228,3 +228,6 @@ __marimo__/
 
 #pytorch file
 *.pt
+
+#log files
+/logs/

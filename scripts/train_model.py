@@ -4,64 +4,62 @@ import argparse
 from dataclasses import asdict, replace
 from pathlib import Path
 import sys
+import platform
+import random
+import numpy as np
 
 import torch
-from torch.nn import functional as F
-
-from src.config import ModelConfig, TrainConfig
-from src.model import TeamLanguageModel
-from torch.utils.data import DataLoader
-from src.data import load_meta, file_sha256
-from src.sampler import ResumeRandomSampler
-from src.data import TokenDataset
-from src.checkpoint import save_checkpoint, restore_rng_state
-
 # VS Code에서 파일을 직접 실행해도 src를 찾을 수 있게 한다.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.data import load_meta, file_sha256
 
-def train_step(model, batch, optimizer, device):
-    """입력과 정답은 같은 길이이며, 정답은 데이터에서 이미 한 칸 이동했다."""
-    model.train()
-    input_ids = batch["input_ids"].to(device)
-    targets = batch["targets"].to(device)
-    assert input_ids.ndim == 2 and input_ids.shape == targets.shape, "input_ids and targets must be 2D tensors."
+from src.config import ModelConfig, TrainConfig
+from src.model import TeamLanguageModel
+from src.data import TokenDataset
+from src.checkpoint import restore_rng_state
+from src.train import train
+from src.scheduler import build_scheduler
+from src.run_logger import RunLogger
 
-    optimizer.zero_grad(set_to_none=True)
-    logits = model(input_ids)
-    loss = F.cross_entropy(
-        logits.reshape(-1, logits.size(-1)),
-        targets.reshape(-1),
-    )
-    assert torch.isfinite(loss), "Loss is not finite."
 
-    loss.backward()
-    torch.nn.utils.clip_grad_norm_(
-        model.parameters(), max_norm=1.0, error_if_nonfinite=True
-    )
-    optimizer.step()
-    return loss.detach().item()
+def set_seed(seed: int):
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    np.random.seed(seed)
+    random.seed(seed)
+
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--steps", type=int, default=100, help="Total target steps, including completed steps.")
+    parser.add_argument("--epochs", type=int, default=1, help="Total target epochs, including completed epochs.")
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     parser.add_argument("--resume", type=Path, help="Checkpoint to resume from.")
     parser.add_argument("--checkpoint", type=Path,
-                        default=PROJECT_ROOT / "checkpoints" / "small_model.pt",
+                        default=None,
                         help="Output checkpoint (overwritten at each save).")
     parser.add_argument("--save-every",
                         type=int,
                         default=None,
-                        help="Checkpoint interval; overrides configs/train.json.",)
+                        help="Save every N batches within each epoch; also save at epoch end.",)
     parser.add_argument("--data-dir", type=Path, default=PROJECT_ROOT / "data" / "small")
+    parser.add_argument("--eval-every", type=int, default=None, help="Evaluate every N batches within each epoch and at epoch end.")
+    parser.add_argument("--eval-max-batches",
+                        type=int,
+                        default=None,
+                        help="Maximum number of batches to evaluate at each checkpoint.")
+    parser.add_argument("--full-model", action="store_true", help="Train the full model instead of a small model.")
+    parser.add_argument("--log-dir", type=Path, default=PROJECT_ROOT / "logs")
+    parser.add_argument("--scheduler", choices=("none", "cosine"), default="cosine",
+                        help="cosine: linear warmup then cosine decay; none: constant LR.")
     args = parser.parse_args()
 
-    assert args.steps >= 1, "steps must be a positive integer."
+    assert args.epochs >= 1, "epochs must be positive."
+    assert args.eval_max_batches is None or args.eval_max_batches > 0, "eval-max-batches must be positive or None."
     assert 0 < args.lr < float("inf"), "lr must be a positive finite number."
 
 
@@ -77,14 +75,23 @@ def main():
     train_config = TrainConfig.from_json(PROJECT_ROOT / "configs" / "train.json")
     SEED = train_config.train_seed
     BATCH_SIZE = train_config.batch_size
-    SEQ_LEN = train_config.seq_len
+    SEQ_LEN = train_config.full_model_seq_len if args.full_model else train_config.small_model_seq_len
 
-    torch.manual_seed(SEED)
+    set_seed(SEED)
 
     if args.save_every is None:
         args.save_every = train_config.save_every
     if args.save_every <= 0:
         raise ValueError("save_every must be positive.")
+
+    if args.eval_every is None:
+        args.eval_every = train_config.eval_every
+    if args.eval_every <= 0:
+        raise ValueError("eval_every must be positive.")
+
+    if args.checkpoint is None:
+        file_name = "full_model.pt" if args.full_model else "small_model.pt"
+        args.checkpoint = PROJECT_ROOT / "checkpoints" / file_name
 
     data_dir = args.data_dir
     meta = load_meta(data_dir)
@@ -97,10 +104,11 @@ def main():
     epoch = 0
     batch_index = 0  # 현재 epoch에서 학습을 완료한 배치 수
     step = 0        # 전체 epoch의 optimizer 갱신 횟수
+    data_mode = "small_model" if not args.full_model else "full_model"
     if args.resume is not None:
         checkpoint = torch.load(args.resume, map_location="cpu", weights_only=True)
         expected = {
-            "format_version": 2, "data_mode": "small_model",
+            "format_version": 2, "data_mode": data_mode,
             "seed": SEED, "batch_size": BATCH_SIZE, "seq_len": SEQ_LEN,
             "tokenizer_sha256": meta["tokenizer_sha256"],
             "data_sha256": data_sha256,
@@ -112,73 +120,76 @@ def main():
         epoch = checkpoint["epoch"]
         batch_index = checkpoint["batch_index"]
         step = checkpoint["step"]
+        min_eval_loss = checkpoint["best_val_loss"]
         assert epoch >= 0 and 0 <= batch_index < batches_per_epoch, "Invalid checkpoint data position."
         assert step == epoch * batches_per_epoch + batch_index, "Checkpoint step and data position disagree."
-        assert args.steps > step, f"steps must exceed saved step {step}."
+        assert args.epochs > epoch, "epochs must exceed completed epochs."
     else:
         baseline = ModelConfig.from_json(PROJECT_ROOT / "configs" / "baseline.json")
-        config = replace(
-            baseline, vocab_size=meta["vocab_size"], hidden_size=64,
-            intermediate_size=128, num_hidden_layers=2,
-            num_attention_heads=4, num_key_value_heads=2,
-            max_seq_len=SEQ_LEN, attention_dropout=0.0,
-        )
+        min_eval_loss = float("inf")
+        if not args.full_model:
+            config = replace(
+                baseline, vocab_size=meta["vocab_size"], hidden_size=64,
+                intermediate_size=128, num_hidden_layers=2,
+                num_attention_heads=4, num_key_value_heads=2,
+                max_seq_len=SEQ_LEN, attention_dropout=0.0,
+            )
+        else:
+            config = replace(
+                baseline, vocab_size=meta["vocab_size"]
+            )
+        
 
+    assert SEQ_LEN <= config.max_seq_len, "seq_len exceeds model max_seq_len."
     model = TeamLanguageModel(config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    scheduler, scheduler_config = build_scheduler(
+        optimizer, args.scheduler, args.epochs * batches_per_epoch,
+        train_config.warmup_ratio, train_config.min_lr_ratio,
+    )
     if checkpoint is not None:
+        saved_scheduler_config = checkpoint.get("scheduler_config", {"name": "none"})
+        if saved_scheduler_config != scheduler_config:
+            raise ValueError("Scheduler settings changed. Resume with the original scheduler, epochs, lr and ratios.")
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if scheduler is not None:
+            scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+            if scheduler.last_epoch != step:
+                raise ValueError("Scheduler progress does not match checkpoint step.")
         restore_rng_state(checkpoint, device)
         print(f"Resumed: step={step}, epoch={epoch}, batch_index={batch_index}")
 
-    print(f"Device: {device} | Parameters: {model.count_parameters():,}")
-    print(f"Batches per epoch: {batches_per_epoch}")
-    loss_sum = 0.0
-    token_count = 0
-    while step < args.steps:
-        sampler = ResumeRandomSampler(
-            dataset,
-            seed=SEED + epoch,
-            start_index=batch_index * BATCH_SIZE,
+    with RunLogger(args.log_dir) as logger:
+        logger.write_metadata({
+            "command": [sys.executable, *sys.argv],
+            "arguments": vars(args), "seed": SEED,
+            "model_config": asdict(config), "train_config": asdict(train_config),
+            "scheduler": scheduler_config,
+            "effective_seq_len": SEQ_LEN, "data_mode": data_mode,
+            "optimizer": {"name": "AdamW", "effective_lr": optimizer.param_groups[0]["lr"]},
+            "data_meta": meta, "train_sha256": data_sha256,
+            "val_sha256": file_sha256(data_dir / "val.bin"),
+            "resume": {"path": str(args.resume) if args.resume else None,
+                       "step": step, "epoch": epoch, "batch_index": batch_index},
+            "environment": {"python": sys.version, "platform": platform.platform(),
+                            "pytorch": str(torch.__version__), "numpy": np.__version__,
+                            "cuda": torch.version.cuda, "device": str(device),
+                            "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None},
+            "epoch_indexing": "zero_based",
+        })
+        print(f"Log directory: {logger.directory}")
+        train(
+            model, optimizer, dataset, device,
+            data_dir=data_dir, meta=meta, data_sha256=data_sha256,
+            epochs=args.epochs, batch_size=BATCH_SIZE, seq_len=SEQ_LEN,
+            seed=SEED, checkpoint_path=args.checkpoint,
+            save_every=args.save_every, eval_every=args.eval_every,
+            eval_max_batches=args.eval_max_batches,
+            epoch=epoch, batch_index=batch_index, step=step,
+            min_eval_loss=min_eval_loss, data_mode=data_mode, logger=logger,
+            scheduler=scheduler, scheduler_config=scheduler_config,
         )
-        train_loader = DataLoader(
-            dataset,
-            batch_size=BATCH_SIZE,
-            sampler=sampler,
-            drop_last=True,
-            num_workers=0,
-            pin_memory=device.type == "cuda",
-            # DataLoader의 난수를 모델의 난수와 분리한다.
-            generator=torch.Generator().manual_seed(SEED + epoch),
-        )
-
-        for batch in train_loader:
-            loss = train_step(model, batch, optimizer, device)
-            step += 1
-            batch_index += 1
-            num_tokens = batch["targets"].numel()
-            loss_sum += loss * num_tokens
-            token_count += num_tokens
-            print(
-                f"step {step}/{args.steps} | epoch {epoch} | "
-                f"batch {batch_index}/{batches_per_epoch} | loss {loss:.4f}"
-            )
-
-            # 마지막 배치 직후에는 다음 epoch의 시작 위치를 저장한다.
-            if batch_index == batches_per_epoch:
-                epoch += 1
-                batch_index = 0
-
-            if step % args.save_every == 0 or step == args.steps:
-                save_checkpoint(
-                    args.checkpoint, model, optimizer, step, epoch,
-                    batch_index, device, meta, data_sha256, SEED, BATCH_SIZE, SEQ_LEN
-                )
-            if step >= args.steps:
-                break
-
-    print(f"Mean training loss (this run): {loss_sum / token_count:.4f}")
 
 
 if __name__ == "__main__":
