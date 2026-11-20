@@ -2,6 +2,9 @@
 
 실행 예:
     python -m scripts.train_tokenizer --num-docs 100000
+    python -m scripts.train_tokenizer --num-docs 100000 --data-dir /data/fineweb-edu/sample/10BT  # 서버
+
+--data-dir를 생략하면 HF Hub에서, 지정하면 서버의 로컬 parquet에서 같은 순서·split으로 읽는다.
 """
 
 import argparse
@@ -33,8 +36,8 @@ def train(texts, vocab_size):
     trainer = BpeTrainer(
         vocab_size = vocab_size,
         initial_alphabet = ByteLevel.alphabet(),
-        max_token_length = 10,
-        # 특수 토큰은 이 순서대로 0번부터 [PAD] = 0, [BOS] = 1, [EOS] = 2
+        max_token_length = 10,  # 수업 실습 코드와 같은 값. 토큰 하나가 너무 길어지지 않게 제한
+        # 특수 토큰은 이 순서대로 0번부터 번호가 붙는다: [PAD]=0, [BOS]=1, [EOS]=2
         special_tokens = [
             AddedToken(token, special = True, normalized = False)
             for token in SPECIAL_TOKENS
@@ -53,12 +56,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--num-docs", type=int, default=100000,
                         help="number of leading sample-10BT docs to scan (train split only)")
+    parser.add_argument("--data-dir", default=None,
+                        help="local parquet folder (server); default reads from HF Hub")
     parser.add_argument("--vocab-size", type=int, default=49152)
     parser.add_argument("--out", default=DEFAULT_TOKENIZER_PATH)
     args = parser.parse_args()
 
     # 데이터 코드와 같은 순서·split을 쓰기 위해 iter_documents로 train 문서만 가져온다.
-    texts = [text for _, text in iter_documents(args.num_docs, split="train")]
+    texts = [text for _, text in iter_documents(args.num_docs, split="train", data_dir=args.data_dir)]
     print(f"Train docs: {len(texts):,} (scanned {args.num_docs:,}) / target vocab: {args.vocab_size:,}")
 
     start = time.time()
