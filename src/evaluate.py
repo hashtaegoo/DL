@@ -4,7 +4,7 @@ import torch
 from torch.nn import functional as F
 
 
-def evaluate(model, dataloader, device, max_batches=None):
+def evaluate(model, dataloader, device, max_batches=None, use_bf16=False):
     """이미 한 칸 이동한 targets를 사용해 토큰당 평균 loss를 계산한다."""
     if max_batches is not None:
         if not isinstance(max_batches, int) or max_batches <= 0:
@@ -28,15 +28,21 @@ def evaluate(model, dataloader, device, max_batches=None):
                         "input_ids and targets must have the same [batch, sequence] shape."
                     )
 
-                logits = model(input_ids)
+                with torch.autocast(
+                    device_type=device.type,
+                    dtype=torch.bfloat16,
+                    enabled=use_bf16,
+                ):
 
-                # 배치 평균 대신 토큰별 손실의 합을 누적한다.
-                loss_sum = F.cross_entropy(
-                    logits.reshape(-1, logits.size(-1)),
-                    targets.reshape(-1),
-                    reduction="sum",
-                    ignore_index=-100,
-                )
+                    logits = model(input_ids)
+
+                    # 배치 평균 대신 토큰별 손실의 합을 누적한다.
+                    loss_sum = F.cross_entropy(
+                        logits.reshape(-1, logits.size(-1)),
+                        targets.reshape(-1),
+                        reduction="sum",
+                        ignore_index=-100,
+                    )
 
                 value = loss_sum.item()
                 if not math.isfinite(value):
