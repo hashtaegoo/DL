@@ -1,10 +1,11 @@
-from pathlib import Path
-
-import torch
 
 from src.config import ModelConfig
 from src.model import TeamLanguageModel
 
+
+from pathlib import Path
+
+import torch
 
 def load_pretrained_model(
     checkpoint_path,

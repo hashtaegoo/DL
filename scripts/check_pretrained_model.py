@@ -1,4 +1,8 @@
-from src.finetuning import *
+from src.finetuning import load_pretrained_model
+
+import torch
+import argparse
+from pathlib import Path
 
 def check_pretrained_model(model, checkpoint_path):
     checkpoint_path = Path(checkpoint_path).expanduser()
@@ -61,14 +65,24 @@ def check_pretrained_model(model, checkpoint_path):
         model.train(previous_training)
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--checkpoint", type=Path, default = "~/models/pretrained.pt")
+    parser.add_argument("--device", default = "auto")
+    args = parser.parse_args()
 
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() else "cpu"
-    )
-    checkpoint_path = "~/models/pretrained.pt"
+    if args.device == "auto" or "cuda":
+        device = torch.device(
+            "cuda" if torch.cuda.is_available() else "cpu"
+        )
+    else:
+        device = torch.device(
+            args.device
+        )
 
-    model = load_pretrained_model(checkpoint_path, device)
-    check_pretrained_model(model, checkpoint_path)
+
+
+    model = load_pretrained_model(args.checkpoint, device)
+    check_pretrained_model(model, args.checkpoint)
 
 if __name__ == "__main__":
     main()
