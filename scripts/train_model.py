@@ -56,6 +56,13 @@ def main():
     parser.add_argument("--log-dir", type=Path, default=PROJECT_ROOT / "logs")
     parser.add_argument("--scheduler", choices=("none", "cosine"), default="cosine",
                         help="cosine: linear warmup then cosine decay; none: constant LR.")
+    parser.add_argument("--bf16",
+                        action="store_true",
+                        help="Enable CUDA BF16 mixed precision",)
+    parser.add_argument("--compile",
+                        action="store_true",
+                        help="Enable model compile"
+                        )
     args = parser.parse_args()
 
     assert args.epochs >= 1, "epochs must be positive."
@@ -92,6 +99,12 @@ def main():
     if args.checkpoint is None:
         file_name = "full_model.pt" if args.full_model else "small_model.pt"
         args.checkpoint = PROJECT_ROOT / "checkpoints" / file_name
+
+    if args.bf16:
+        if device.type != "cuda":
+            raise ValueError("--bf16 requires CUDA in this training script.")
+        if not torch.cuda.is_bf16_supported():
+            raise ValueError("This GPU does not support BF16.")
 
     data_dir = args.data_dir
     meta = load_meta(data_dir)
@@ -142,7 +155,7 @@ def main():
 
     assert SEQ_LEN <= config.max_seq_len, "seq_len exceeds model max_seq_len."
     model = TeamLanguageModel(config).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, fused=device.type == "cuda")
     scheduler, scheduler_config = build_scheduler(
         optimizer, args.scheduler, args.epochs * batches_per_epoch,
         train_config.warmup_ratio, train_config.min_lr_ratio,
@@ -159,6 +172,9 @@ def main():
                 raise ValueError("Scheduler progress does not match checkpoint step.")
         restore_rng_state(checkpoint, device)
         print(f"Resumed: step={step}, epoch={epoch}, batch_index={batch_index}")
+
+    if args.compile:
+        model.compile()
 
     with RunLogger(args.log_dir) as logger:
         logger.write_metadata({
@@ -188,7 +204,7 @@ def main():
             eval_max_batches=args.eval_max_batches,
             epoch=epoch, batch_index=batch_index, step=step,
             min_eval_loss=min_eval_loss, data_mode=data_mode, logger=logger,
-            scheduler=scheduler, scheduler_config=scheduler_config,
+            scheduler=scheduler, scheduler_config=scheduler_config, use_bf16=args.bf16
         )
 
 

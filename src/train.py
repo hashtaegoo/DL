@@ -9,18 +9,25 @@ from src.sampler import ResumeRandomSampler
 from src.checkpoint import save_checkpoint
 from src.evaluate import evaluate
 
-def train_step(model, batch, optimizer, device):
+def train_step(model, batch, optimizer, device, use_bf16=False):
     model.train()
     input_ids = batch["input_ids"].to(device)
     targets = batch["targets"].to(device)
     assert input_ids.ndim == 2 and input_ids.shape == targets.shape, "input_ids and targets must be 2D tensors."
 
     optimizer.zero_grad(set_to_none=True)
-    logits = model(input_ids)
-    loss = F.cross_entropy(
-        logits.reshape(-1, logits.size(-1)),
-        targets.reshape(-1),
-    )
+
+    with torch.autocast(
+        device_type=device.type,
+        dtype=torch.bfloat16,
+        enabled=use_bf16
+    ):
+        logits = model(input_ids)
+        loss = F.cross_entropy(
+            logits.reshape(-1, logits.size(-1)),
+            targets.reshape(-1),
+        )
+
     assert torch.isfinite(loss), "Loss is not finite."
 
     loss.backward()
@@ -35,7 +42,7 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
           epochs, batch_size, seq_len, seed, checkpoint_path, save_every,
           eval_every, eval_max_batches=None, epoch=0, batch_index=0,
           step=0, min_eval_loss=float("inf"), data_mode="small_model", logger=None,
-          scheduler=None, scheduler_config=None):
+          scheduler=None, scheduler_config=None, use_bf16):
     """epochs는 총 목표 epoch 수. epoch/batch_index는 다음 읽을 위치다.
 
     저장·평가 주기는 현재 epoch에서 완료한 배치 수 기준이다.
@@ -75,7 +82,7 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
     )
 
     best_checkpoint_path = checkpoint_path.with_name(checkpoint_path.stem + "_best" + checkpoint_path.suffix)
-    before_train_loss = evaluate(model, val_loader, device, max_batches=eval_max_batches)
+    before_train_loss = evaluate(model, val_loader, device, max_batches=eval_max_batches, use_bf16=use_bf16)
     log("eval", phase="initial", step=step, epoch=epoch, batch_index=batch_index,
         val_loss=before_train_loss["loss"], num_tokens=before_train_loss["num_tokens"],
         num_batches=before_train_loss["num_batches"])
@@ -110,7 +117,7 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
 
         for batch in train_loader:
             learning_rate = optimizer.param_groups[0]["lr"]
-            loss = train_step(model, batch, optimizer, device)
+            loss = train_step(model, batch, optimizer, device, use_bf16=use_bf16)
             if scheduler is not None:
                 scheduler.step()
             step += 1
@@ -137,7 +144,7 @@ def train(model, optimizer, dataset, device, *, data_dir, meta, data_sha256,
                 batch_index = 0
 
             if completed_batches % eval_every == 0 or epoch_finished:
-                val_loss = evaluate(model, val_loader, device, max_batches=eval_max_batches)
+                val_loss = evaluate(model, val_loader, device, max_batches=eval_max_batches, use_bf16=use_bf16)
                 log("eval", phase="periodic", step=step, epoch=current_epoch,
                     batch_index=completed_batches, val_loss=val_loss["loss"],
                     num_tokens=val_loss["num_tokens"], num_batches=val_loss["num_batches"])
