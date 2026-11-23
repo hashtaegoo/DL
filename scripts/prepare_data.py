@@ -65,7 +65,8 @@ def main():
     meta = {
         "dataset": DATASET_NAME,
         "dataset_config": DATASET_CONFIG,
-        "num_docs_scanned": args.num_docs,
+        # 입력한 --num-docs가 아니라 실제로 읽은 문서 수를 기록
+        "num_docs_scanned": sum(writer.num_docs for writer in writers.values()),
         "split_salt": SPLIT_SALT,
         "val_fraction": args.val_fraction,
         "token_dtype": "uint16",
