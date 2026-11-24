@@ -70,7 +70,7 @@ def main():
     parser.add_argument("--device", default = "auto")
     args = parser.parse_args()
 
-    if args.device == "auto" or "cuda":
+    if args.device == "auto":
         device = torch.device(
             "cuda" if torch.cuda.is_available() else "cpu"
         )
