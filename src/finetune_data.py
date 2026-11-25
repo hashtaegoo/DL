@@ -13,6 +13,8 @@ encode(context + "A")처럼 합치면 공백이 붙은 다른 토큰("ĠA")이 �
 import hashlib
 
 import torch
+import random
+import re
 from torch.utils.data import DataLoader, Dataset, Sampler
 
 ANSWER_OPTIONS = ["A", "B", "C", "D"]
@@ -24,17 +26,17 @@ SPLIT_SALT = "dl-team-finetune-split-v1"
 
 
 def format_choices(choices):
-    # 보기 모양. 수업 평가 코드와 다르면 이 줄만 고친다.
-    return "\n".join(f"{ANSWER_OPTIONS[i]}. {choice}" for i, choice in enumerate(choices))
+    # 보기 모양. 공식 입출력 형태에 맞추었음.
+    return " ".join(f"({ANSWER_OPTIONS[i]}) {choice}" for i, choice in enumerate(choices))
 
 
 def build_context(question, choices):
-    return f"{question}\n{format_choices(choices)}\nAnswer: "
+    return f"{question.strip()}\n{format_choices(choices)}\nAnswer: "
 
 
 def split_of(question, val_fraction=VAL_FRACTION):
     # 문제 글의 해시로 나눈다. 같은 문제가 여러 번 있어도 train/val 한쪽에만 들어간다.
-    digest = hashlib.sha256(f"{SPLIT_SALT}:{question}".encode("utf-8")).digest()
+    digest = hashlib.sha256(f"{SPLIT_SALT}:{question.strip()}".encode("utf-8")).digest()
     position = int.from_bytes(digest[:8], "big") / 2**64
     return "val" if position < val_fraction else "train"
 
@@ -46,21 +48,22 @@ def answer_token_ids(tok):
     return [x[0] for x in ids]
 
 
-def encode_example(context_ids, answer_ids, max_len):
+def encode_example(context_ids, answer_ids, max_len, bos_id):
     """문제 하나를 input_ids/targets로 만든다. 길면 context 앞부분을 자른다.
 
     input_ids = context + 정답[:-1], targets = 한 칸 뒤 토큰.
     정답 자리만 진짜 번호이고 나머지는 IGNORE_INDEX라서 정답만 채점된다.
+    공식 입출력 형식이 나와서 그것대로 수정했습니다.
     """
-    keep = max_len + 1 - len(answer_ids)
+    keep = max_len - 1
     truncated = len(context_ids) > keep
     if truncated:
         # 끝쪽(질문, 보기, "Answer: ")이 중요하므로 앞의 지문을 자른다.
         context_ids = context_ids[-keep:]
 
     full = context_ids + answer_ids
-    input_ids = full[:-1]
-    targets = [IGNORE_INDEX] * (len(context_ids) - 1) + answer_ids
+    input_ids = [bos_id] + full[:-1]
+    targets = [IGNORE_INDEX] * len(context_ids) + answer_ids
     return input_ids, targets, truncated
 
 
@@ -82,7 +85,7 @@ class FinetuneDataset(Dataset):
         self.num_truncated = 0
         for row, context_ids in zip(rows, context_ids_list):
             answer_ids = [option_ids[int(row["answer"])]]
-            input_ids, targets, truncated = encode_example(context_ids, answer_ids, max_len)
+            input_ids, targets, truncated = encode_example(context_ids, answer_ids, max_len, bos_id = tok.bos_id)
             if truncated and drop_long:
                 self.num_dropped += 1
                 continue
